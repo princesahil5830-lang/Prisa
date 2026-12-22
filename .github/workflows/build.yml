@@ -26,16 +26,43 @@ jobs:
         continue-on-error: true
         env:
           TF_USE_LEGACY_KERAS: "1"
+          GH_TOKEN: ${{ github.token }}
         run: |
           pip install -q "tensorflow==2.15.0" "tensorflow-hub==0.16.1" "numpy<2"
-          curl -fL -o nsfw.h5 https://s3.amazonaws.com/ir_public/nsfwjscdn/nsfw_mobilenet2.224x224.h5
+          mkdir rel
+          cd rel
+          gh release download 1.1.0 -R GantMan/nsfw_model
+          for z in *.zip; do [ -e "$z" ] && unzip -q -o "$z" -d "x_${z%.zip}"; done
+          cd ..
+          find rel -maxdepth 4 | head -80
           python - <<'PY'
+          import glob, os, sys
           import tensorflow as tf, tensorflow_hub as hub
-          m = tf.keras.models.load_model("nsfw.h5", custom_objects={"KerasLayer": hub.KerasLayer}, compile=False)
-          print("shapes:", m.input_shape, m.output_shape)
-          data = tf.lite.TFLiteConverter.from_keras_model(m).convert()
-          open("nsfw.tflite", "wb").write(data)
-          print("tflite bytes:", len(data))
+          cands = glob.glob("rel/**/*.h5", recursive=True) + [os.path.dirname(p) for p in glob.glob("rel/**/saved_model.pb", recursive=True)]
+          cands.sort(key=lambda p: ("mobilenet" in p.lower()) + ("224" in p.lower()), reverse=True)
+          print("candidates:", cands)
+          done = False
+          for c in cands:
+              try:
+                  if c.endswith(".h5"):
+                      m = tf.keras.models.load_model(c, custom_objects={"KerasLayer": hub.KerasLayer}, compile=False)
+                      conv = tf.lite.TFLiteConverter.from_keras_model(m)
+                  else:
+                      conv = tf.lite.TFLiteConverter.from_saved_model(c)
+                  data = conv.convert()
+                  it = tf.lite.Interpreter(model_content=data)
+                  it.allocate_tensors()
+                  i = it.get_input_details()[0]["shape"].tolist()
+                  o = it.get_output_details()[0]["shape"].tolist()
+                  print("converted", c, i, o)
+                  if i == [1, 224, 224, 3] and o == [1, 5]:
+                      open("nsfw.tflite", "wb").write(data)
+                      done = True
+                      break
+              except Exception as e:
+                  print("FAILED", c, repr(e)[:400])
+          if not done:
+              sys.exit("koi sahi model nahi bana")
           PY
           mkdir -p "$PROJ/app/src/main/assets"
           cp nsfw.tflite "$PROJ/app/src/main/assets/nsfw.tflite"
