@@ -14,11 +14,34 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.14.3
-      - name: Build
+      - name: Unzip
         run: |
           mkdir src
           unzip -q Prisa-project.zip -d src
-          cd "$(dirname "$(find src -name settings.gradle.kts | head -1)")"
+          echo "PROJ=$(dirname "$(find src -name settings.gradle.kts | head -1)")" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: NSFW model (na bane to bhi build chalega)
+        continue-on-error: true
+        env:
+          TF_USE_LEGACY_KERAS: "1"
+        run: |
+          pip install -q "tensorflow==2.15.0" "tensorflow-hub==0.16.1" "numpy<2"
+          curl -fL -o nsfw.h5 https://s3.amazonaws.com/ir_public/nsfwjscdn/nsfw_mobilenet2.224x224.h5
+          python - <<'PY'
+          import tensorflow as tf, tensorflow_hub as hub
+          m = tf.keras.models.load_model("nsfw.h5", custom_objects={"KerasLayer": hub.KerasLayer}, compile=False)
+          print("shapes:", m.input_shape, m.output_shape)
+          data = tf.lite.TFLiteConverter.from_keras_model(m).convert()
+          open("nsfw.tflite", "wb").write(data)
+          print("tflite bytes:", len(data))
+          PY
+          mkdir -p "$PROJ/app/src/main/assets"
+          cp nsfw.tflite "$PROJ/app/src/main/assets/nsfw.tflite"
+      - name: Build
+        run: |
+          cd "$PROJ"
           gradle assembleDebug
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/"
